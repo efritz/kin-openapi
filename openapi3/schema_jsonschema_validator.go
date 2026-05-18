@@ -21,6 +21,7 @@ type jsonSchemaValidator struct {
 	hasInternalRefs bool
 	root            *Schema
 	defs            map[string]*Schema
+	usesFeatures    bool
 }
 
 // newJSONSchemaValidator creates a new validator using JSON Schema 2020-12
@@ -398,8 +399,7 @@ func valueAt(root any, location []string) (any, bool) {
 
 // useJSONSchema2020 validates using the JSON Schema 2020-12 validator
 func (schema *Schema) useJSONSchema2020(settings *schemaValidationSettings, value any) error {
-	usesJSONSchema2020Features := schemaUsesJSONSchema2020Features(schema)
-	validator, err := newJSONSchemaValidator(schema, settings)
+	validator, usesJSONSchema2020Features, err := schema.getOrCreateValidator(settings)
 	if err != nil {
 		if !usesJSONSchema2020Features {
 			return schema.visitJSON(settings, value)
@@ -418,6 +418,45 @@ func (schema *Schema) useJSONSchema2020(settings *schemaValidationSettings, valu
 	}
 
 	return validator.validate(settings, value)
+}
+
+// getOrCreateValidator returns the compiled validator for the schema along
+// with whether the schema uses JSON Schema 2020-12 keywords that guard the
+// legacy fallback. The compiled validator is cached on the schema so that
+// repeated validations do not recompile it. The compiled format checks read the
+// per-validation format validators, so when any are set the validator is
+// compiled for the call instead and never shared.
+func (schema *Schema) getOrCreateValidator(settings *schemaValidationSettings) (*jsonSchemaValidator, bool, error) {
+	if len(settings.stringFormats) != 0 || len(settings.numberFormats) != 0 || len(settings.integerFormats) != 0 {
+		usesFeatures := schemaUsesJSONSchema2020Features(schema)
+		validator, err := newJSONSchemaValidator(schema, settings)
+		return validator, usesFeatures, err
+	}
+
+	schema.validatorMu.RLock()
+	validator := schema.validator
+	schema.validatorMu.RUnlock()
+
+	if validator != nil {
+		return validator, validator.usesFeatures, nil
+	}
+
+	schema.validatorMu.Lock()
+	defer schema.validatorMu.Unlock()
+
+	if schema.validator != nil {
+		return schema.validator, schema.validator.usesFeatures, nil
+	}
+
+	usesFeatures := schemaUsesJSONSchema2020Features(schema)
+	validator, err := newJSONSchemaValidator(schema, settings)
+	if err != nil {
+		return nil, usesFeatures, err
+	}
+	validator.usesFeatures = usesFeatures
+
+	schema.validator = validator
+	return validator, usesFeatures, nil
 }
 
 // schemaUsesJSONSchema2020Features checks the keywords that guard the legacy

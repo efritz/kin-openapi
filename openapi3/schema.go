@@ -166,6 +166,9 @@ type Schema struct {
 	ContentMediaType string     `json:"contentMediaType,omitempty,case:strict" yaml:"contentMediaType,omitempty"` // OpenAPI >=3.1
 	ContentEncoding  string     `json:"contentEncoding,omitempty,case:strict" yaml:"contentEncoding,omitempty"`   // OpenAPI >=3.1
 	ContentSchema    *SchemaRef `json:"contentSchema,omitempty,case:strict" yaml:"contentSchema,omitempty"`       // OpenAPI >=3.1
+
+	validatorMu sync.RWMutex
+	validator   *jsonSchemaValidator
 }
 
 // Types represents the type(s) of a schema.

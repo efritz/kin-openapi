@@ -420,6 +420,13 @@ func (schema *Schema) useJSONSchema2020(settings *schemaValidationSettings, valu
 	return validator.validate(settings, value)
 }
 
+// resetValidator drops the cached compiled validator.
+func (schema *Schema) resetValidator() {
+	schema.validatorMu.Lock()
+	schema.validator = nil
+	schema.validatorMu.Unlock()
+}
+
 // getOrCreateValidator returns the compiled validator for the schema along
 // with whether the schema uses JSON Schema 2020-12 keywords that guard the
 // legacy fallback. The compiled validator is cached on the schema so that

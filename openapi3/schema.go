@@ -1548,6 +1548,12 @@ func (schema *Schema) validate(ctx context.Context, visited map[*Schema]struct{}
 
 	visited[schema] = struct{}{}
 
+	// Validating is the point where a schema that changed since it was last
+	// compiled is picked up: drop the cached validator so that the next
+	// JSON Schema 2020-12 validation, including the one of this schema's own
+	// examples, compiles it again.
+	schema.resetValidator()
+
 	// A boolean schema carries no other keyword. One that does would marshal
 	// back as the bare boolean and silently drop the rest, so reject it rather
 	// than let a hand-built value lose content on the next serialization.

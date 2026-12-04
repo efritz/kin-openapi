@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
-	"unsafe"
+	"weak"
 
 	"github.com/go-openapi/jsonpointer"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -21,8 +23,8 @@ type jsonSchemaValidator struct {
 	compiler        *jsonschema.Compiler
 	schema          *jsonschema.Schema
 	hasInternalRefs bool
-	root            *Schema
-	defs            map[string]*Schema
+	root            weak.Pointer[Schema]
+	defs            map[string]weak.Pointer[Schema]
 	usesFeatures    bool
 }
 
@@ -70,8 +72,8 @@ func newJSONSchemaValidator(schema *Schema, settings *schemaValidationSettings) 
 		compiler:        compiler,
 		schema:          compiledSchema,
 		hasInternalRefs: hasInternalRefs,
-		root:            schema,
-		defs:            defs,
+		root:            weak.Make(schema),
+		defs:            weakSchemas(defs),
 	}, nil
 }
 
@@ -346,13 +348,16 @@ func (v *jsonSchemaValidator) formatValidationError(settings *schemaValidationSe
 // compiled document, or nil when it is not one of v's schemas.
 func (v *jsonSchemaValidator) schemaAt(schemaURL string) *Schema {
 	_, fragment, _ := strings.Cut(schemaURL, "#")
-	root := v.root
+	root := v.root.Value()
 	if rest, ok := strings.CutPrefix(fragment, "/$defs/"); ok {
 		id, rest, _ := strings.Cut(rest, "/")
-		if root = v.defs[id]; root == nil {
+		if root = v.defs[id].Value(); root == nil {
 			return nil
 		}
 		fragment = strings.TrimSuffix("/"+rest, "/")
+	}
+	if root == nil {
+		return nil
 	}
 	ptr, err := jsonpointer.New(fragment)
 	if err != nil {
@@ -422,27 +427,68 @@ func (schema *Schema) useJSONSchema2020(settings *schemaValidationSettings, valu
 	return validator.validate(settings, value)
 }
 
+// weakSchemas holds the schemas weakly: a cached validator must not keep the
+// schemas it was compiled from alive, or the cache would never release them.
+func weakSchemas(schemas map[string]*Schema) map[string]weak.Pointer[Schema] {
+	weakened := make(map[string]weak.Pointer[Schema], len(schemas))
+	for id, schema := range schemas {
+		weakened[id] = weak.Make(schema)
+	}
+	return weakened
+}
+
+// validatorEntry is the cached compiled validator of one schema.
+type validatorEntry struct {
+	validator atomic.Pointer[jsonSchemaValidator]
+}
+
+// validatorCache holds the compiled validators, keyed by the schema they were
+// compiled from. It lives outside Schema so that copying a Schema by value, as
+// its marshaling methods do, never reads a field another goroutine may be
+// storing to. The keys and the validators hold their schemas weakly and an
+// entry is removed once its schema is collected.
+var validatorCache sync.Map // weak.Pointer[Schema] -> *validatorEntry
+
+// validatorEntryOf returns the cache entry of schema, creating it when create.
+func validatorEntryOf(schema *Schema, create bool) *validatorEntry {
+	key := weak.Make(schema)
+	if entry, ok := validatorCache.Load(key); ok {
+		return entry.(*validatorEntry)
+	}
+	if !create {
+		return nil
+	}
+	entry, loaded := validatorCache.LoadOrStore(key, new(validatorEntry))
+	if !loaded {
+		runtime.AddCleanup(schema, func(key weak.Pointer[Schema]) { validatorCache.Delete(key) }, key)
+	}
+	return entry.(*validatorEntry)
+}
+
 // resetValidator drops the cached compiled validator.
 func (schema *Schema) resetValidator() {
-	atomic.StorePointer(&schema.validator, nil)
+	if entry := validatorEntryOf(schema, false); entry != nil {
+		entry.validator.Store(nil)
+	}
 }
 
 // getOrCreateValidator returns the compiled validator for the schema along
 // with whether the schema uses JSON Schema 2020-12 keywords that guard the
-// legacy fallback. The compiled validator is cached on the schema so that
-// repeated validations do not recompile it. The compiled format checks read the
+// legacy fallback. The compiled validator is cached so that repeated
+// validations do not recompile it. The compiled format checks read the
 // per-validation format validators, so when any are set the validator is
 // compiled for the call instead and never shared.
 func (schema *Schema) getOrCreateValidator(settings *schemaValidationSettings) (*jsonSchemaValidator, bool, error) {
-	usesFeatures := false
 	shareable := len(settings.stringFormats) == 0 && len(settings.numberFormats) == 0 && len(settings.integerFormats) == 0
 	if shareable {
-		if validator := (*jsonSchemaValidator)(atomic.LoadPointer(&schema.validator)); validator != nil {
-			return validator, validator.usesFeatures, nil
+		if entry := validatorEntryOf(schema, false); entry != nil {
+			if validator := entry.validator.Load(); validator != nil {
+				return validator, validator.usesFeatures, nil
+			}
 		}
 	}
 
-	usesFeatures = schemaUsesJSONSchema2020Features(schema)
+	usesFeatures := schemaUsesJSONSchema2020Features(schema)
 	validator, err := newJSONSchemaValidator(schema, settings)
 	if err != nil {
 		return nil, usesFeatures, err
@@ -452,7 +498,7 @@ func (schema *Schema) getOrCreateValidator(settings *schemaValidationSettings) (
 	if shareable {
 		// Concurrent first calls each compile; the first to store wins and the
 		// others return their own, equivalent, validator.
-		atomic.CompareAndSwapPointer(&schema.validator, nil, unsafe.Pointer(validator))
+		validatorEntryOf(schema, true).validator.CompareAndSwap(nil, validator)
 	}
 	return validator, usesFeatures, nil
 }

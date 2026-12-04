@@ -2,7 +2,9 @@ package openapi3
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,4 +34,35 @@ func TestSchemaValidatorCache(t *testing.T) {
 		require.NoError(t, schema.VisitJSON("x", EnableJSONSchema2020(), accept))
 		require.Error(t, schema.VisitJSON("x", EnableJSONSchema2020(), reject))
 	})
+}
+
+// Marshaling copies a Schema by value while validating fills the cache, so the
+// cache must not live in a field of Schema. Run with -race.
+func TestSchemaValidatorCacheConcurrentWithMarshal(t *testing.T) {
+	schema := &Schema{Type: &Types{TypeObject}, Properties: Schemas{
+		"a": &SchemaRef{Value: &Schema{Type: &Types{TypeString}}},
+	}}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				require.NoError(t, schema.VisitJSON(map[string]any{"a": "x"}, EnableJSONSchema2020()))
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_, err := json.Marshal(schema)
+				require.NoError(t, err)
+				_, err = schema.MarshalYAML()
+				require.NoError(t, err)
+				_, err = schema.JSONLookup("type")
+				require.NoError(t, err)
+			}
+		}()
+	}
+	wg.Wait()
 }

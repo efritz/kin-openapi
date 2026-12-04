@@ -270,6 +270,15 @@ func RegisterArrayUniqueItemsChecker(fn SliceUniqueItemsChecker)
     used to check if JSON array have unique items. Passing nil restores the
     default checker.
 
+func RegisterFastValidator(key string, fn func(any) error)
+    RegisterFastValidator registers fn as the validator for any schema
+    whose "x-fast-validator" extension equals key. VisitJSON checks
+    this registry before falling into the generic jsonschema-v6 path.
+    See dev/oneof-validator-generator in the code-intelligence repo
+    (CODESEARCH-2051): a oneOf schema that is a discriminated union can be
+    validated by dispatching directly to the matching branch instead of testing
+    every branch.
+
 func Uint64Ptr(value uint64) *uint64
     Uint64Ptr is a helper for defining OpenAPI schemas.
 
@@ -3029,6 +3038,8 @@ type Schema struct {
 	ContentMediaType string     `json:"contentMediaType,omitempty,case:strict" yaml:"contentMediaType,omitempty"` // OpenAPI >=3.1
 	ContentEncoding  string     `json:"contentEncoding,omitempty,case:strict" yaml:"contentEncoding,omitempty"`   // OpenAPI >=3.1
 	ContentSchema    *SchemaRef `json:"contentSchema,omitempty,case:strict" yaml:"contentSchema,omitempty"`       // OpenAPI >=3.1
+
+	// Has unexported fields.
 }
     Schema is specified by OpenAPI/Swagger 3.0 standard. See
     https://github.com/OAI/OpenAPI-Specification/blob/main/versions/3.0.3.md#schema-object
@@ -3122,6 +3133,13 @@ func (schema *Schema) VisitJSON(value any, opts ...SchemaValidationOption) error
 func (schema *Schema) VisitJSONArray(value []any) error
 
 func (schema *Schema) VisitJSONBoolean(value bool) error
+
+func (schema *Schema) VisitJSONGeneric(value any, opts ...SchemaValidationOption) error
+    VisitJSONGeneric behaves like VisitJSON but always takes the generic
+    jsonschema-v6/built-in path, ignoring any registered fast validator.
+    A fast validator's equivalence test uses this as its reference oracle,
+    so the oracle can never silently exercise the fast path it is meant to check
+    against.
 
 func (schema *Schema) VisitJSONNumber(value float64) error
 

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"unsafe"
 
 	"github.com/go-openapi/jsonpointer"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -422,9 +424,7 @@ func (schema *Schema) useJSONSchema2020(settings *schemaValidationSettings, valu
 
 // resetValidator drops the cached compiled validator.
 func (schema *Schema) resetValidator() {
-	schema.validatorMu.Lock()
-	schema.validator = nil
-	schema.validatorMu.Unlock()
+	atomic.StorePointer(&schema.validator, nil)
 }
 
 // getOrCreateValidator returns the compiled validator for the schema along
@@ -434,35 +434,26 @@ func (schema *Schema) resetValidator() {
 // per-validation format validators, so when any are set the validator is
 // compiled for the call instead and never shared.
 func (schema *Schema) getOrCreateValidator(settings *schemaValidationSettings) (*jsonSchemaValidator, bool, error) {
-	if len(settings.stringFormats) != 0 || len(settings.numberFormats) != 0 || len(settings.integerFormats) != 0 {
-		usesFeatures := schemaUsesJSONSchema2020Features(schema)
-		validator, err := newJSONSchemaValidator(schema, settings)
-		return validator, usesFeatures, err
+	usesFeatures := false
+	shareable := len(settings.stringFormats) == 0 && len(settings.numberFormats) == 0 && len(settings.integerFormats) == 0
+	if shareable {
+		if validator := (*jsonSchemaValidator)(atomic.LoadPointer(&schema.validator)); validator != nil {
+			return validator, validator.usesFeatures, nil
+		}
 	}
 
-	schema.validatorMu.RLock()
-	validator := schema.validator
-	schema.validatorMu.RUnlock()
-
-	if validator != nil {
-		return validator, validator.usesFeatures, nil
-	}
-
-	schema.validatorMu.Lock()
-	defer schema.validatorMu.Unlock()
-
-	if schema.validator != nil {
-		return schema.validator, schema.validator.usesFeatures, nil
-	}
-
-	usesFeatures := schemaUsesJSONSchema2020Features(schema)
+	usesFeatures = schemaUsesJSONSchema2020Features(schema)
 	validator, err := newJSONSchemaValidator(schema, settings)
 	if err != nil {
 		return nil, usesFeatures, err
 	}
 	validator.usesFeatures = usesFeatures
 
-	schema.validator = validator
+	if shareable {
+		// Concurrent first calls each compile; the first to store wins and the
+		// others return their own, equivalent, validator.
+		atomic.CompareAndSwapPointer(&schema.validator, nil, unsafe.Pointer(validator))
+	}
 	return validator, usesFeatures, nil
 }
 

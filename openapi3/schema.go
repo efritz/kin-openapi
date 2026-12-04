@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"unsafe"
 
 	"github.com/go-openapi/jsonpointer"
 )
@@ -167,8 +168,11 @@ type Schema struct {
 	ContentEncoding  string     `json:"contentEncoding,omitempty,case:strict" yaml:"contentEncoding,omitempty"`   // OpenAPI >=3.1
 	ContentSchema    *SchemaRef `json:"contentSchema,omitempty,case:strict" yaml:"contentSchema,omitempty"`       // OpenAPI >=3.1
 
-	validatorMu sync.RWMutex
-	validator   *jsonSchemaValidator
+	// validator is the cached compiled JSON Schema 2020-12 validator, a
+	// *jsonSchemaValidator accessed only through the atomic functions. It is an
+	// unsafe.Pointer rather than an atomic.Pointer so that copying a Schema
+	// stays valid.
+	validator unsafe.Pointer
 }
 
 // Types represents the type(s) of a schema.

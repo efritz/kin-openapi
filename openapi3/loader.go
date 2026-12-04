@@ -1778,6 +1778,8 @@ func (component *SchemaRef) applyRefSiblings(isOpenAPI31OrLater bool) {
 		}
 	}
 	schemaCopy := *component.Value
+	// The copy is about to change, so it must not carry the original's compiled validator.
+	schemaCopy.validator = nil
 	if component.sibling != nil {
 		applySiblingSchemaFields(&schemaCopy, component.sibling, annotations)
 	}

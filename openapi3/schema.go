@@ -2128,36 +2128,72 @@ func (schema *Schema) validate(ctx context.Context, visited map[*Schema]struct{}
 var fastValidators = map[string]func(any) error{}
 
 // RegisterFastValidator registers fn as the validator for any schema whose
-// "x-fast-validator" extension equals key. VisitJSON checks this registry
-// before falling into the generic jsonschema-v6 path. See
+// "x-fast-validator" extension equals key. See
 // dev/oneof-validator-generator in the code-intelligence repo (CODESEARCH-2051):
 // a oneOf schema that is a discriminated union can be validated by dispatching
 // directly to the matching branch instead of testing every branch.
+//
+// VisitJSON checks this registry before falling into the generic
+// jsonschema-v6 path, and so does the built-in validator for every schema it
+// visits, including nested ones such as a property, an item or a oneOf branch
+// reached through a $ref. fn alone decides whether the value matches such a
+// schema: the schema's own keywords are not applied, defaults are not set
+// and readOnly and writeOnly are not checked within it. When fn rejects a
+// nested value, the built-in validator walks that schema anyway to report
+// the error it would have reported without fn.
+//
+// The compiled JSON Schema 2020-12 validator does not consult the registry
+// for nested schemas. It covers them only where it falls back to the
+// built-in validator, as it does for schemas with an internal $ref that use
+// no 2020-12 keywords.
+//
+// RegisterFastValidator is not safe to call concurrently with validation:
+// register validators during initialization.
 func RegisterFastValidator(key string, fn func(any) error) {
 	fastValidators[key] = fn
+}
+
+// fastValidator returns the validator registered for schema's
+// "x-fast-validator" extension, or nil.
+func (schema *Schema) fastValidator(settings *schemaValidationSettings) func(any) error {
+	if settings.fastValidatorsDisabled || len(fastValidators) == 0 || len(schema.Extensions) == 0 {
+		return nil
+	}
+	key, ok := schema.Extensions["x-fast-validator"].(string)
+	if !ok {
+		return nil
+	}
+	return fastValidators[key]
 }
 
 // VisitJSON applies a Schema to the given data, considering opts.
 // To validate data against an OpenAPIv3.1+ schema, be sure to pass the EnableJSONSchema2020() option.
 // The schema must have passed Validate (for the document's OpenAPI version) first:
 // VisitJSON's behaviour on an invalid schema is undefined.
+//
+// When a validator is registered for the schema's "x-fast-validator"
+// extension, VisitJSON returns its result and ignores opts. Nested schemas
+// with a registered validator are handled as RegisterFastValidator describes.
 func (schema *Schema) VisitJSON(value any, opts ...SchemaValidationOption) error {
-	if key, ok := schema.Extensions["x-fast-validator"].(string); ok {
-		if fn, ok := fastValidators[key]; ok {
-			return fn(value)
-		}
+	settings := newSchemaValidationSettings(opts...)
+	if fn := schema.fastValidator(settings); fn != nil {
+		return fn(value)
 	}
-	return schema.VisitJSONGeneric(value, opts...)
+	return schema.visitJSONGeneric(settings, value)
 }
 
 // VisitJSONGeneric behaves like VisitJSON but always takes the generic
-// jsonschema-v6/built-in path, ignoring any registered fast validator. A fast
-// validator's equivalence test uses this as its reference oracle, so the
-// oracle can never silently exercise the fast path it is meant to check
-// against.
+// jsonschema-v6/built-in path, ignoring any registered fast validator, for
+// the schema and for every schema nested in it. A fast validator's
+// equivalence test uses this as its reference oracle, so the oracle can
+// never silently exercise the fast path it is meant to check against.
 func (schema *Schema) VisitJSONGeneric(value any, opts ...SchemaValidationOption) error {
 	settings := newSchemaValidationSettings(opts...)
+	settings.fastValidatorsDisabled = true
+	return schema.visitJSONGeneric(settings, value)
+}
 
+func (schema *Schema) visitJSONGeneric(settings *schemaValidationSettings, value any) error {
 	if settings.useJSONSchema2020 {
 		if settings.schemaErrorDetailsDisabled {
 			return ErrSchemaErrorDetailsWithJSONSchema2020

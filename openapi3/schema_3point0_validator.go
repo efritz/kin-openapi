@@ -53,10 +53,40 @@ func (schema *Schema) visitChildJSON(settings *schemaValidationSettings, value a
 	return schema.visitJSON(settings, value)
 }
 
-func (schema *Schema) visitJSON(settings *schemaValidationSettings, value any) (err error) {
+func (schema *Schema) visitJSON(settings *schemaValidationSettings, value any) error {
 	if slices.Contains(settings.visitedSchemas[settings.visitedBase:], schema) {
 		return nil
 	}
+	if fn := schema.fastValidator(settings); fn != nil {
+		return schema.visitFastValidator(settings, fn, value)
+	}
+	return schema.walkJSON(settings, value)
+}
+
+// visitFastValidator lets fn decide whether value matches the schema. When fn
+// rejects it, the schema is walked to return the error the walk reports, so
+// that a fast validator changes how quickly a value is validated but not what
+// a rejection looks like. Should the walk accept the value, fn still decides.
+func (schema *Schema) visitFastValidator(settings *schemaValidationSettings, fn func(any) error, value any) error {
+	fnErr := fn(value)
+	if fnErr == nil {
+		return nil
+	}
+	if err := schema.walkJSON(settings, value); err != nil {
+		return err
+	}
+	if settings.failfast {
+		return errSchema
+	}
+	return settings.newSchemaError(schema, value).
+		withField("x-fast-validator").
+		withReason(fnErr.Error()).
+		withOrigin(fnErr)
+}
+
+// walkJSON applies the schema's own keywords to value. visitJSON calls it
+// unless a fast validator is registered for the schema.
+func (schema *Schema) walkJSON(settings *schemaValidationSettings, value any) (err error) {
 	depth := len(settings.visitedSchemas)
 	settings.visitedSchemas = append(settings.visitedSchemas, schema)
 	defer func() { settings.visitedSchemas = settings.visitedSchemas[:depth] }()

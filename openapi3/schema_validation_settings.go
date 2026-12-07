@@ -22,6 +22,7 @@ type schemaValidationSettings struct {
 	readOnlyValidationDisabled  bool
 	writeOnlyValidationDisabled bool
 	useJSONSchema2020           bool // Use JSON Schema 2020-12 validator for OpenAPI 3.1
+	fastValidatorsDisabled      bool // Set by VisitJSONGeneric: never consult RegisterFastValidator
 
 	regexCompiler RegexCompilerFunc
 

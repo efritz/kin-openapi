@@ -123,7 +123,8 @@ func TestValidateRequestNestedFastValidator(t *testing.T) {
 	validate := func(t *testing.T, key, body string) error {
 		t.Helper()
 		spec := strings.Replace(filterFastValidatorSpec, "KEY", key, 1)
-		doc, err := openapi3.NewLoader().LoadFromData([]byte(spec))
+		loader := openapi3.NewLoader()
+		doc, err := loader.LoadFromData([]byte(spec))
 		require.NoError(t, err)
 		require.NoError(t, doc.Validate(context.Background()))
 		router, err := gorillamux.NewRouter(doc)
@@ -166,7 +167,8 @@ func TestValidateRequestNestedFastValidator(t *testing.T) {
 			require.Equal(t, tc.valid, genericErr == nil, "%v", genericErr)
 			require.Equal(t, tc.valid, fastErr == nil, "%v", fastErr)
 			if !tc.valid {
-				require.Equal(t, genericErr.Error(), fastErr.Error())
+				want, got := genericErr.Error(), fastErr.Error()
+				require.Equal(t, want, got)
 			}
 		})
 	}

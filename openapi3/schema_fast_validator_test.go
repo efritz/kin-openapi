@@ -44,7 +44,7 @@ func init() {
 func validateFilterFast(value any) error {
 	obj, ok := value.(map[string]any)
 	if !ok {
-		return fmt.Errorf("Filter: expected object, got %T", value)
+		return fmt.Errorf("filter: expected object, got %T", value)
 	}
 	matched := 0
 	var branchErr error
@@ -62,11 +62,11 @@ func validateFilterFast(value any) error {
 	}
 	switch matched {
 	case 0:
-		return errors.New("Filter: value matches none of the oneOf branches")
+		return errors.New("filter: value matches none of the oneOf branches")
 	case 1:
 		return branchErr
 	default:
-		return errors.New("Filter: value matches more than one oneOf branch")
+		return errors.New("filter: value matches more than one oneOf branch")
 	}
 }
 
@@ -164,7 +164,8 @@ components:
 
 func loadFastValidatorSpec(t *testing.T, key string) *openapi3.T {
 	t.Helper()
-	doc, err := openapi3.NewLoader().LoadFromData([]byte(fastValidatorSpec(key)))
+	loader := openapi3.NewLoader()
+	doc, err := loader.LoadFromData([]byte(fastValidatorSpec(key)))
 	require.NoError(t, err)
 	require.NoError(t, doc.Validate(context.Background()))
 	return doc
